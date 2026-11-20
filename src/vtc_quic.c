@@ -1838,6 +1838,31 @@ quic_cmd_goaway(struct quic_conn *qc, char * const *av, struct vtclog *vl)
 	quic_kick(qc);
 }
 
+/* SECTION: stream.spec.rxsettings_h3 rxsettings (HTTP/3)
+ *
+ * In HTTP/3 mode ``rxsettings`` waits for the SETTINGS frame of the
+ * server, which the ``settings.*`` names then describe.
+ */
+static void
+quic_cmd_settings(struct quic_conn *qc, char * const *av, struct vtclog *vl)
+{
+	double deadline;
+	int i = 0;
+
+	quic_need_started(qc, av[0], vl);
+	if (av[1] != NULL)
+		vtc_fatal(vl, "Unknown rxsettings spec: %s", av[1]);
+	deadline = VTIM_real() + qc->hp->timeout;
+	PTOK(pthread_mutex_lock(&qc->mtx));
+	while (!qc->proto_settings_rx && qc->close_type == QUIC_OPEN &&
+	    !qc->stop && i != ETIMEDOUT)
+		i = quic_cond_wait(&qc->cond, qc, deadline);
+	i = qc->proto_settings_rx;
+	PTOK(pthread_mutex_unlock(&qc->mtx));
+	if (!i)
+		vtc_fatal(vl, "No SETTINGS received");
+}
+
 void
 quic_conn_cmd(struct http *hp, char * const *av, struct vtclog *vl)
 {
@@ -1856,6 +1881,8 @@ quic_conn_cmd(struct http *hp, char * const *av, struct vtclog *vl)
 		quic_cmd_drop(qc, av, vl);
 	else if (!vstrcmp(av[0], "rxgoaway") || !vstrcmp(av[0], "txgoaway"))
 		quic_cmd_goaway(qc, av, vl);
+	else if (!vstrcmp(av[0], "rxsettings"))
+		quic_cmd_settings(qc, av, vl);
 	else
 		WRONG(av[0]);
 }
@@ -1967,6 +1994,15 @@ quic_expect_close(struct http *hp, struct vtclog *vl)
  * goaway.id
  *	The id of the last GOAWAY received.
  *
+ * settings.connect / settings.datagram
+ *	"true" if the server's SETTINGS enable extended CONNECT
+ *	(RFC 9220) or HTTP datagrams (RFC 9297), else "false". <undef>
+ *	before the SETTINGS arrived, see ``rxsettings``.
+ *
+ * settings.max_field_section_size
+ *	SETTINGS_MAX_FIELD_SECTION_SIZE of the server, <undef> before the
+ *	SETTINGS arrived.
+ *
  * The ``tls.*`` names work as for TLS connections. HTTP/3 error names
  * such as H3_NO_ERROR resolve to their numbers.
  */
@@ -2045,6 +2081,25 @@ quic_var_locked(struct quic_conn *qc, const char *spec, char *buf,
 		if (!qc->goaway)
 			return (NULL);
 		(void)snprintf(buf, len, "%jd", (intmax_t)qc->goaway_id);
+		return (buf);
+	}
+	if (!vstrncmp(spec, "settings.", 9)) {
+		const nghttp3_proto_settings *ps = &qc->proto_settings;
+
+		spec += 9;
+		if (vstrcmp(spec, "connect") && vstrcmp(spec, "datagram") &&
+		    vstrcmp(spec, "max_field_section_size")) {
+			*unknown = 1;
+			return (NULL);
+		}
+		if (!qc->proto_settings_rx)
+			return (NULL);
+		if (!vstrcmp(spec, "connect"))
+			return (TF(ps->enable_connect_protocol));
+		if (!vstrcmp(spec, "datagram"))
+			return (TF(ps->h3_datagram));
+		(void)snprintf(buf, len, "%ju",
+		    (uintmax_t)ps->max_field_section_size);
 		return (buf);
 	}
 	spec += 5;

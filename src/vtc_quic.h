@@ -177,6 +177,9 @@ struct quic_conn {
 	unsigned		goaway;
 	unsigned		goaway_rx;
 	int64_t			goaway_id;
+	/* The SETTINGS of the server, valid once proto_settings_rx is set */
+	unsigned		proto_settings_rx;
+	nghttp3_proto_settings	proto_settings;
 	unsigned long		pkts_in;
 	unsigned long		pkts_out;
 	unsigned long		drops_in;

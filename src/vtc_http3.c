@@ -576,9 +576,14 @@ h3_recv_settings_cb(nghttp3_conn *conn, const nghttp3_proto_settings *st,
 	(void)conn;
 	CAST_OBJ_NOTNULL(qc, user_data, QUIC_CONN_MAGIC);
 	vtc_log(qc->vl, 3, "rx: SETTINGS max_field_section_size=%ju "
-	    "qpack_max_dtable_capacity=%zu qpack_blocked_streams=%zu",
+	    "qpack_max_dtable_capacity=%zu qpack_blocked_streams=%zu "
+	    "enable_connect_protocol=%u h3_datagram=%u",
 	    (uintmax_t)st->max_field_section_size,
-	    st->qpack_max_dtable_capacity, st->qpack_blocked_streams);
+	    st->qpack_max_dtable_capacity, st->qpack_blocked_streams,
+	    st->enable_connect_protocol, st->h3_datagram);
+	qc->proto_settings = *st;
+	qc->proto_settings_rx = 1;
+	PTOK(pthread_cond_broadcast(&qc->cond));
 	return (0);
 }
 
@@ -817,6 +822,8 @@ h3_setup(struct quic_conn *qc)
 	nghttp3_settings_default(&settings);
 	settings.qpack_max_dtable_capacity = 4096;
 	settings.qpack_blocked_streams = 100;
+	/* The server's SETTINGS of this connection come later */
+	qc->proto_settings_rx = 0;
 	i = nghttp3_conn_client_new(&qc->h3, &h3_callbacks, &settings,
 	    nghttp3_mem_default(), qc);
 	if (i != 0) {
@@ -908,7 +915,7 @@ h3_chunk_add(struct h3_stream *s, char *data, size_t len)
  * stream id (0, 4, 8, ...) is allocated by the first ``txreq`` and is
  * available as ``stream.id``. ``stream 0`` is the connection: it takes the
  * connection level commands (``quic_close``, ``quic_rebind``,
- * ``quic_drop``, ``rxgoaway``, ``txgoaway``,
+ * ``quic_drop``, ``rxgoaway``, ``txgoaway``, ``rxsettings``,
  * ``quic_wait_handshake_confirmed``, ``expect_close``) and ``expect``.
  * ``next`` as NAME picks a new label.
  *
@@ -965,10 +972,14 @@ h3_chunk_add(struct h3_stream *s, char *data, size_t len)
  *	``resp.bodylen``, ``req.method``, ``req.url``, ``req.scheme``,
  *	``req.authority``, ``req.http.NAME``, ``stream.id``, ``rst.err``,
  *	``stop.err`` and the connection names (``quic.*``, ``tls.*``,
- *	``goaway.id``). HTTP/3 error names such as H3_NO_ERROR resolve to
- *	their numbers.
+ *	``goaway.id``, ``settings.*``). HTTP/3 error names such as
+ *	H3_NO_ERROR resolve to their numbers.
  *
- * The HTTP/2 frame level commands (txsettings, rxsettings, txping,
+ * An extended CONNECT (RFC 9220) is a ``txreq -req CONNECT`` with
+ * ``-hdr :protocol websocket`` and ``-nostrend``, and ``txdata`` for
+ * the bytes of the tunnel.
+ *
+ * The HTTP/2 frame level commands (txsettings, txping,
  * rxping, txwinup, rxwinup, txprio, rxprio, txpush, rxpush, txcont,
  * rxcont, sendhex, rxframe) are not available over HTTP/3.
  */
@@ -1451,7 +1462,7 @@ h3_var_resolve(struct h3_stream *s, const char *spec, char *buf, size_t len)
 
 	qc = s->qc;
 	if (!vstrncmp(spec, "quic.", 5) || !vstrncmp(spec, "tls.", 4) ||
-	    !vstrncmp(spec, "goaway.", 7))
+	    !vstrncmp(spec, "goaway.", 7) || !vstrncmp(spec, "settings.", 9))
 		return (quic_var_resolve(qc->hp, spec, buf, len));
 	if (!vstrcmp(spec, "stream.id")) {
 		PTOK(pthread_mutex_lock(&qc->mtx));
@@ -1579,9 +1590,9 @@ static const struct cmds h3_stream_cmds[] = {
 	CMD_CONN(quic_wait_handshake_confirmed)
 	CMD_CONN(rxgoaway)
 	CMD_CONN(txgoaway)
+	CMD_CONN(rxsettings)
 
 	CMD_NA(txsettings)
-	CMD_NA(rxsettings)
 	CMD_NA(txping)
 	CMD_NA(rxping)
 	CMD_NA(txwinup)
