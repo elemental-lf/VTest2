@@ -14,6 +14,9 @@ TLS_CMD(ciphersuites)
 TLS_CMD(groups)
 #endif
 TLS_CMD(sigalgs)
+#ifdef TLSEXT_comp_cert_none
+TLS_CMD(cert_compression)
+#endif
 
 #ifdef TLS_CLIENT
 TLS_CMD(servername)

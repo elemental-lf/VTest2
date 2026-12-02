@@ -313,6 +313,9 @@ This allows the same code to work with multiple OpenSSL versions.
 - **sigalgs = SIGALG[:SIGALG...]** - Set the signature algorithms (`SSL_CTX_set1_sigalgs_list()`).
   A client offers only these, so a server with more than one certificate presents the one that
   suits them
+- **cert_compression = ALG[:ALG...] | none** - Set the certificate compression algorithms of RFC 8879
+  (`zlib`, `brotli`, `zstd`, `SSL_CTX_set1_cert_comp_preference()`). A client offers them, a server
+  compresses its certificate with them. `none` turns certificate compression off
 - **alpn = PROTO [PROTO...]** - Set ALPN protocol list (e.g., "h2 http/1.1")
 
 ### Server-Only Commands
@@ -345,6 +348,7 @@ Available in `expect` commands after `tls_handshake`:
 | `tls.cert[N].issuer` | Certificate issuer |
 | `tls.cert[N].subject_alt_names` | Subject Alternative Names |
 | `tls.sess_reused` | "true" if session was resumed |
+| `tls.cert_compression` | Algorithm of a received compressed certificate, or "none" |
 | `tls.staple_requested` | "true" if client requested OCSP |
 | `tls.ocsp_cert_status` | OCSP certificate status |
 | `tls.ocsp_resp_status` | OCSP response status |

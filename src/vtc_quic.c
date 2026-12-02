@@ -2052,7 +2052,7 @@ quic_tls_name_ok(const char *spec)
 {
 	static const char * const names[] = {
 		"tls.version", "tls.cipher", "tls.servername", "tls.alpn",
-		"tls.alert", "tls.failed", "tls.sess_reused",
+		"tls.alert", "tls.failed", "tls.sess_reused", "tls.cert_compression",
 		"tls.early_data_status", "tls.staple_requested",
 		"tls.ocsp_cert_status", "tls.ocsp_resp_status",
 		"tls.ocsp_verify", "tls.ocsp_this_update", NULL

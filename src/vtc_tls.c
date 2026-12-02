@@ -24,6 +24,7 @@
 #include "vtc.h"
 #include "vtc_http.h"
 
+#include "vend.h"
 #include "vfil.h"
 #include "vtcp.h"
 #include "vtim.h"
@@ -61,6 +62,8 @@ struct tlsctx {
 	SSL_CTX			*ctx;
 
 	const char 		*alert;
+	/* cert_compression is set: a server compresses its certificate */
+	unsigned		cert_comp;
 	union {
 		struct tls_client c[1];
 		struct tls_server s[1];
@@ -79,6 +82,8 @@ struct tlsconn {
 	char			*issuer_name;
 	char			*alpn;
 	struct vsb		*subject_alt_names;
+	/* The algorithm of a received CompressedCertificate, 0 for none */
+	unsigned		cert_comp_rx;
 	/* QUIC transport parameters stored beside the session (sess_out) */
 	unsigned char		*quic_tp;
 	size_t			quic_tp_len;
@@ -509,6 +514,100 @@ cmd_tls_cfg_sigalgs(CMD_ARGS)
 		vtc_fatal(vl, "invalid 'sigalgs' configuration '%s'", av[2]);
 	}
 }
+
+#ifdef TLSEXT_comp_cert_none
+static const struct {
+	const char	*name;
+	int		alg;
+} tls_cert_comp_names[] = {
+	{ "zlib",	TLSEXT_comp_cert_zlib },
+	{ "brotli",	TLSEXT_comp_cert_brotli },
+	{ "zstd",	TLSEXT_comp_cert_zstd },
+};
+
+/* SECTION: tls_config.spec.cert_compression
+ *
+ * cert_compression
+ *	cert_compression = ALG[:ALG...] | none
+ *
+ *	The certificate compression algorithms of RFC 8879, ``zlib``,
+ *	``brotli`` and ``zstd``, in order of preference
+ *	(``SSL_CTX_set1_cert_comp_preference()``). A client offers them, a
+ *	server compresses its certificate with each of them before each
+ *	handshake. ``none`` turns certificate compression off in both
+ *	directions.
+ *
+ *	Without this command, OpenSSL offers all algorithms of its build. An
+ *	algorithm that the build of OpenSSL does not have is fatal. A server
+ *	sends a certificate that no algorithm makes smaller uncompressed.
+ *
+ *	``tls.cert_compression`` gives the algorithm of the certificate
+ *	that a client received, or ``none``.
+ */
+static void
+cmd_tls_cfg_cert_compression(CMD_ARGS)
+{
+	struct tlsctx *cfg;
+	int algs[3];
+	char *list, *name, *save;
+	size_t n = 0, u;
+
+	CAST_OBJ_NOTNULL(cfg, priv, TLSCTX_MAGIC);
+	AN(av[0]);
+	AN(av[1]);
+	AN(av[2]);
+	AZ(av[3]);
+
+	AZ(vstrcmp(av[0], "cert_compression"));
+	AZ(vstrcmp(av[1], "="));
+
+	if (!vstrcmp(av[2], "none")) {
+		SSL_CTX_set_options(cfg->ctx,
+		    SSL_OP_NO_RX_CERTIFICATE_COMPRESSION |
+		    SSL_OP_NO_TX_CERTIFICATE_COMPRESSION);
+		cfg->cert_comp = 0;
+		return;
+	}
+
+	list = strdup(av[2]);
+	AN(list);
+	for (name = strtok_r(list, ":", &save); name != NULL;
+	    name = strtok_r(NULL, ":", &save)) {
+		for (u = 0; u < vcountof(tls_cert_comp_names); u++)
+			if (!vstrcmp(name, tls_cert_comp_names[u].name))
+				break;
+		if (u == vcountof(tls_cert_comp_names) || n == vcountof(algs))
+			vtc_fatal(vl, "invalid 'cert_compression' "
+			    "configuration '%s'", av[2]);
+		algs[n] = tls_cert_comp_names[u].alg;
+		if (SSL_CTX_set1_cert_comp_preference(cfg->ctx,
+		    &algs[n], 1) != 1)
+			vtc_fatal(vl, "OpenSSL has no certificate "
+			    "compression '%s'", name);
+		n++;
+	}
+	free(list);
+
+	if (n == 0 ||
+	    SSL_CTX_set1_cert_comp_preference(cfg->ctx, algs, n) != 1)
+		vtc_fatal(vl, "invalid 'cert_compression' configuration '%s'",
+		    av[2]);
+	cfg->cert_comp = 1;
+}
+
+static const char *
+tls_cert_comp_name(unsigned alg)
+{
+	size_t u;
+
+	if (alg == TLSEXT_comp_cert_none)
+		return ("none");
+	for (u = 0; u < vcountof(tls_cert_comp_names); u++)
+		if ((unsigned)tls_cert_comp_names[u].alg == alg)
+			return (tls_cert_comp_names[u].name);
+	return ("<undef>");
+}
+#endif
 
 /* SECTION: tls_config.spec.servername
  *
@@ -1017,10 +1116,18 @@ msg_cb(int write_p, int version, int content_type, const void *buf,
 	CAST_OBJ_NOTNULL(cfg, tls_ssl_conn(ssl)->cfg, TLSCTX_MAGIC);
 	bp = buf;
 
-	(void) write_p;
 	(void) version;
-	(void) len;
 	(void) arg;
+
+#ifdef SSL3_MT_COMPRESSED_CERTIFICATE
+	/* RFC 8879, section 4: the algorithm follows the message header */
+	if (!write_p && content_type == SSL3_RT_HANDSHAKE && len >= 6 &&
+	    bp[0] == SSL3_MT_COMPRESSED_CERTIFICATE)
+		tls_ssl_conn(ssl)->cert_comp_rx = vbe16dec(bp + 4);
+#else
+	(void) write_p;
+	(void) len;
+#endif
 
 	if (content_type == SSL3_RT_ALERT) {
 		switch ((int)bp[1]) {
@@ -1490,6 +1597,7 @@ cert_var_alpn(struct tlsconn *c)
  * tls.cert*.issuer
  * tls.sess_reused
  * tls.early_data_status
+ * tls.cert_compression
  */
 const char *
 vtc_tls_var_resolve(const struct http *hp, const char *spec)
@@ -1518,6 +1626,11 @@ vtc_tls_var_resolve(const struct http *hp, const char *spec)
 			    TLSEXT_NAMETYPE_host_name);
 	} else if (!vstrcmp(spec, "tls.alpn"))
 		return (cert_var_alpn(c));
+#ifdef TLSEXT_comp_cert_none
+	/* Before tls.cert*: it has the same prefix */
+	else if (!vstrcmp(spec, "tls.cert_compression"))
+		r = tls_cert_comp_name(c->cert_comp_rx);
+#endif
 	else if (!vstrncmp(spec, "tls.cert", 8))
 		return (cert_var_resolve(hp, c->ssl, spec));
 	else if (!vstrcmp(spec, "tls.alert"))
@@ -1867,6 +1980,15 @@ tls_conn_alloc(struct http *hp, struct vtclog *vl)
 	} else {
 		assert (cfg->type == TLS_SERVER);
 		SSL_set_accept_state(conn->ssl);
+#ifdef TLSEXT_comp_cert_none
+		/*
+		 * OpenSSL sends only precompressed certificates. It returns 0
+		 * when no algorithm makes the certificate smaller, and then
+		 * sends it uncompressed.
+		 */
+		if (cfg->cert_comp && !SSL_compress_certs(conn->ssl, 0))
+			ERR_clear_error();
+#endif
 	}
 
 	AN(SSL_set_ex_data(conn->ssl, tls_ex_conn, conn));

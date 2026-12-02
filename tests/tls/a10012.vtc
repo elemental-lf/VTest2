@@ -1,0 +1,62 @@
+varnishtest "tls_config cert_compression"
+
+feature tls
+
+# The server compresses its certificate, the client offers zstd first.
+server s1 -repeat 2 {
+	tls_config {
+		cert = "${topsrc}/etc/certs/example.com"
+		cert_compression = brotli:zstd:zlib
+	}
+	tls_handshake
+	rxreq
+	txresp
+} -start
+
+client c1 -connect ${s1_sock} {
+	tls_config {
+		cert_compression = zstd:brotli
+	}
+	tls_handshake
+	expect tls.cert_compression == zstd
+	txreq
+	rxresp
+	expect resp.status == 200
+} -run
+
+# A client without certificate compression gets the certificate as it is.
+client c2 -connect ${s1_sock} {
+	tls_config {
+		cert_compression = none
+	}
+	tls_handshake
+	expect tls.cert_compression == none
+	txreq
+	rxresp
+	expect resp.status == 200
+} -run
+
+server s1 -wait
+
+# A server without compressed certificates sends them as they are.
+server s2 {
+	tls_config {
+		cert = "${topsrc}/etc/certs/example.com"
+	}
+	tls_handshake
+	rxreq
+	txresp
+} -start
+
+client c3 -connect ${s2_sock} {
+	tls_config {
+		cert_compression = zlib
+	}
+	tls_handshake
+	expect tls.cert_compression == none
+	txreq
+	rxresp
+	expect resp.status == 200
+} -run
+
+server s2 -wait
