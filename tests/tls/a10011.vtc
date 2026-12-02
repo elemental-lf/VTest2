@@ -1,0 +1,47 @@
+varnishtest "tls_config sigalgs"
+
+feature tls
+
+# A common signature algorithm: the server signs with RSA-PSS
+server s1 {
+	tls_config {
+		cert = "${topsrc}/etc/certs/example.com"
+	}
+	tls_handshake
+	expect tls.failed == false
+	rxreq
+	txresp
+} -start
+
+client c1 -connect ${s1_sock} {
+	tls_config {
+		sigalgs = ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256
+	}
+	tls_handshake
+	expect tls.failed == false
+	txreq
+	rxresp
+	expect resp.status == 200
+} -run
+
+server s1 -wait
+
+# No common signature algorithm
+server s1 {
+	tls_config {
+		cert = "${topsrc}/etc/certs/example.com"
+		sigalgs = rsa_pss_rsae_sha384
+	}
+	tls_handshake
+	expect tls.failed == true
+} -start
+
+client c1 -connect ${s1_sock} {
+	tls_config {
+		sigalgs = rsa_pss_rsae_sha256
+	}
+	tls_handshake
+	expect tls.failed == true
+} -run
+
+server s1 -wait

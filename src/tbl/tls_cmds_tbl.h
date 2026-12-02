@@ -13,6 +13,7 @@ TLS_CMD(ciphersuites)
 #if OPENSSL_VERSION_NUMBER >= 0x10101000L
 TLS_CMD(groups)
 #endif
+TLS_CMD(sigalgs)
 
 #ifdef TLS_CLIENT
 TLS_CMD(servername)

@@ -474,6 +474,42 @@ cmd_tls_cfg_groups(CMD_ARGS)
 }
 #endif
 
+/* SECTION: tls_config.spec.sigalgs
+ *
+ * sigalgs
+ *	sigalgs = SIGALG[:SIGALG...]
+ *
+ *	The signature algorithms, in the syntax of OpenSSL's
+ *	``SSL_CTX_set1_sigalgs_list()``, in order of preference. A client
+ *	offers them in its ``signature_algorithms`` extension, so the
+ *	server can only sign with one of them and picks its certificate
+ *	accordingly. A server signs only with one of them.
+ *
+ *	The default comes from OpenSSL and its configuration. Set the
+ *	signature algorithms when a test depends on the certificate that
+ *	a server with more than one certificate presents.
+ *
+ *	An unknown signature algorithm is fatal.
+ */
+static void
+cmd_tls_cfg_sigalgs(CMD_ARGS)
+{
+	struct tlsctx *cfg;
+
+	CAST_OBJ_NOTNULL(cfg, priv, TLSCTX_MAGIC);
+	AN(av[0]);
+	AN(av[1]);
+	AN(av[2]);
+	AZ(av[3]);
+
+	AZ(vstrcmp(av[0], "sigalgs"));
+	AZ(vstrcmp(av[1], "="));
+	if (SSL_CTX_set1_sigalgs_list(cfg->ctx, av[2]) != 1) {
+		vtc_tlserr(vl);
+		vtc_fatal(vl, "invalid 'sigalgs' configuration '%s'", av[2]);
+	}
+}
+
 /* SECTION: tls_config.spec.servername
  *
  * servername (client only)

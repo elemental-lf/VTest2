@@ -310,6 +310,9 @@ This allows the same code to work with multiple OpenSSL versions.
 - **groups = GROUP[:GROUP...]** - Set the key exchange groups (`SSL_CTX_set1_groups_list()`).
   The default depends on OpenSSL and its configuration, so set it when a test depends on the
   size of the ClientHello
+- **sigalgs = SIGALG[:SIGALG...]** - Set the signature algorithms (`SSL_CTX_set1_sigalgs_list()`).
+  A client offers only these, so a server with more than one certificate presents the one that
+  suits them
 - **alpn = PROTO [PROTO...]** - Set ALPN protocol list (e.g., "h2 http/1.1")
 
 ### Server-Only Commands
