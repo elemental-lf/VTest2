@@ -28,6 +28,7 @@ struct quic_drop {
 	VTAILQ_ENTRY(quic_drop)	list;
 	unsigned		out;
 	unsigned		every;
+	unsigned		size;
 	unsigned long		n;
 };
 
@@ -40,7 +41,8 @@ struct quic_cfg {
 	char			*token_out;
 	ngtcp2_transport_params	params;
 	double			handshake_timeout;
-	size_t			max_udp_payload_size;
+	size_t			tx_size;
+	unsigned		pmtud;
 	VTAILQ_HEAD(, quic_drop) drops;
 };
 
@@ -188,6 +190,7 @@ struct quic_conn {
 	unsigned long		pkt_drops_out;
 	unsigned long		initials_out;
 	unsigned long		first_flight_initials;
+	size_t			rx_max_size;
 
 	/* [0] in, [1] out */
 	struct quic_pkt_filter	filter[2];

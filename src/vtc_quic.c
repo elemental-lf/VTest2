@@ -137,8 +137,20 @@ quic_ts(void)
  *	``initial_max_stream_data_uni``, ``initial_max_streams_bidi``,
  *	``initial_max_streams_uni``, ``max_udp_payload_size``,
  *	``active_connection_id_limit``, ``disable_active_migration``
- *	(0 or 1), ``max_idle_timeout`` (seconds) and ``handshake_timeout``
- *	(seconds, a local setting that defaults to the client timeout).
+ *	(0 or 1) and ``max_idle_timeout`` (seconds). These NAMEs are
+ *	local settings, not transport parameters:
+ *
+ *	``handshake_timeout``
+ *		Seconds. Defaults to the client timeout.
+ *
+ *	``tx_size``
+ *		Pad each datagram that we send to this size, from 1200 to
+ *		65527. The first Initial is padded too.
+ *
+ *	``pmtud``
+ *		1 enables our Path MTU Discovery, which sends probe
+ *		datagrams of the probe sizes of ngtcp2. Default 0: the
+ *		probes would change the numbers of our datagrams.
  *
  * \-token_out FILE
  *	Write the token of the server's NEW_TOKEN frame to FILE.
@@ -155,9 +167,10 @@ quic_ts(void)
  * \-quic_drop SPEC
  *	Drop chosen datagrams, to exercise loss recovery. SPEC is a comma
  *	separated list of ``out:N`` (the Nth datagram we send), ``in:N``
- *	(the Nth datagram we receive), ``out:every:N`` and ``in:every:N``.
- *	Repeatable. The ``quic_drop`` command drops by packet type at
- *	runtime; both apply.
+ *	(the Nth datagram we receive), ``out:every:N``, ``in:every:N``,
+ *	``out:size:N`` and ``in:size:N`` (each datagram of more than N
+ *	bytes, as on a path with a smaller MTU). Repeatable. The
+ *	``quic_drop`` command drops by packet type at runtime; both apply.
  *
  * \-quic_debug
  *	Log ngtcp2's own debug output.
@@ -236,10 +249,9 @@ quic_cfg_param(struct quic_cfg *cfg, const char *arg, struct vtclog *vl)
 		p->initial_max_streams_bidi = (uint64_t)d;
 	else if (QP_IS("initial_max_streams_uni"))
 		p->initial_max_streams_uni = (uint64_t)d;
-	else if (QP_IS("max_udp_payload_size")) {
+	else if (QP_IS("max_udp_payload_size"))
 		p->max_udp_payload_size = (uint64_t)d;
-		cfg->max_udp_payload_size = (size_t)d;
-	} else if (QP_IS("active_connection_id_limit"))
+	else if (QP_IS("active_connection_id_limit"))
 		p->active_connection_id_limit = (uint64_t)d;
 	else if (QP_IS("disable_active_migration"))
 		p->disable_active_migration = d != 0;
@@ -247,6 +259,15 @@ quic_cfg_param(struct quic_cfg *cfg, const char *arg, struct vtclog *vl)
 		p->max_idle_timeout = (ngtcp2_duration)(d * NGTCP2_SECONDS);
 	else if (QP_IS("handshake_timeout"))
 		cfg->handshake_timeout = d;
+	else if (QP_IS("tx_size")) {
+		if (d < NGTCP2_MAX_UDP_PAYLOAD_SIZE ||
+		    d > NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE)
+			vtc_fatal(vl, "-quic_param: tx_size must be from %d"
+			    " to %d, got %s", NGTCP2_MAX_UDP_PAYLOAD_SIZE,
+			    NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE, v);
+		cfg->tx_size = (size_t)d;
+	} else if (QP_IS("pmtud"))
+		cfg->pmtud = d != 0;
 	else
 		vtc_fatal(vl, "-quic_param: unknown parameter in %s", arg);
 #undef QP_IS
@@ -272,6 +293,9 @@ quic_cfg_drop(struct quic_cfg *cfg, const char *arg, struct vtclog *vl)
 		if (!vstrncmp(p, "every:", 6)) {
 			d->every = 1;
 			p += 6;
+		} else if (!vstrncmp(p, "size:", 5)) {
+			d->size = 1;
+			p += 5;
 		}
 		d->n = strtoul(p, &p, 0);
 		if (*p != '\0' || d->n == 0)
@@ -623,14 +647,16 @@ quic_cut(struct quic_conn *qc, unsigned out, uint8_t *buf, size_t *lenp,
 }
 
 static int
-quic_drop(const struct quic_conn *qc, unsigned out, unsigned long n)
+quic_drop(const struct quic_conn *qc, unsigned out, unsigned long n,
+    size_t len)
 {
 	const struct quic_drop *d;
 
 	VTAILQ_FOREACH(d, &qc->cfg->drops, list) {
 		if (d->out != out)
 			continue;
-		if (d->every ? n % d->n == 0 : n == d->n)
+		if (d->size ? len > d->n :
+		    d->every ? n % d->n == 0 : n == d->n)
 			return (1);
 	}
 	return (0);
@@ -692,7 +718,7 @@ quic_send(struct quic_conn *qc, uint8_t *buf, size_t len)
 	qc->pkts_out++;
 	quic_log_pkt(qc, "tx", buf, len);
 	quic_count_initials(qc, buf, len);
-	if (quic_drop(qc, 1, qc->pkts_out)) {
+	if (quic_drop(qc, 1, qc->pkts_out, len)) {
 		qc->drops_out++;
 		vtc_log(qc->vl, 3, "tx datagram #%lu dropped", qc->pkts_out);
 		return;
@@ -1046,7 +1072,7 @@ quic_read(struct quic_conn *qc)
 		}
 		qc->pkts_in++;
 		quic_log_pkt(qc, "rx", buf, n);
-		if (quic_drop(qc, 0, qc->pkts_in)) {
+		if (quic_drop(qc, 0, qc->pkts_in, (size_t)n)) {
 			qc->drops_in++;
 			vtc_log(qc->vl, 3, "rx datagram #%lu dropped",
 			    qc->pkts_in);
@@ -1060,6 +1086,8 @@ quic_read(struct quic_conn *qc)
 			    qc->pkts_in);
 			continue;
 		}
+		if ((size_t)n > qc->rx_max_size)
+			qc->rx_max_size = (size_t)n;
 		memset(&pi, 0, sizeof pi);
 		path.local.addr = (struct sockaddr *)&qc->local;
 		path.local.addrlen = qc->locallen;
@@ -1085,13 +1113,10 @@ quic_write(struct quic_conn *qc)
 	ngtcp2_tstamp ts;
 	int64_t sid;
 	uint32_t flags;
-	size_t max;
 	int fin, i;
 
 	ts = quic_ts();
 	ngtcp2_path_storage_zero(&ps);
-	max = ngtcp2_conn_get_path_max_tx_udp_payload_size2(qc->conn);
-	assert(max <= sizeof buf);
 	while (qc->close_type == QUIC_OPEN) {
 		sid = -1;
 		fin = 0;
@@ -1110,8 +1135,9 @@ quic_write(struct quic_conn *qc)
 		flags = NGTCP2_WRITE_STREAM_FLAG_MORE;
 		if (fin)
 			flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
-		n = ngtcp2_conn_writev_stream(qc->conn, &ps.path, &pi, buf, max,
-		    &ndatalen, flags, sid, (const ngtcp2_vec *)vec,
+		/* ngtcp2 limits a packet to the path MTU, a PMTUD probe to buf */
+		n = ngtcp2_conn_writev_stream(qc->conn, &ps.path, &pi, buf,
+		    sizeof buf, &ndatalen, flags, sid, (const ngtcp2_vec *)vec,
 		    (size_t)nvec, ts);
 		if (n < 0) {
 			switch (n) {
@@ -1347,10 +1373,11 @@ quic_start(struct http *hp)
 	tmo = cfg->handshake_timeout > 0 ? cfg->handshake_timeout :
 	    hp->timeout;
 	settings.handshake_timeout = (ngtcp2_duration)(tmo * NGTCP2_SECONDS);
-	if (cfg->max_udp_payload_size > 0) {
-		settings.max_tx_udp_payload_size = cfg->max_udp_payload_size;
+	if (cfg->tx_size > 0) {
+		settings.max_tx_udp_payload_size = cfg->tx_size;
 		settings.no_tx_udp_payload_size_shaping = 1;
 	}
+	settings.no_pmtud = !cfg->pmtud;
 	if (token != NULL) {
 		settings.token = (const uint8_t *)token;
 		settings.tokenlen = tokenlen;
@@ -1987,6 +2014,15 @@ quic_expect_close(struct http *hp, struct vtclog *vl)
  *	ClientHello. Set ``groups`` in ``tls_config`` when a test depends
  *	on it.
  *
+ * quic.rx_max_size
+ *	The size of the largest datagram that we received and that no
+ *	filter dropped. 0 before the first one.
+ *
+ * quic.path_max_tx
+ *	The largest datagram that we send on the current path. It grows
+ *	with ``-quic_param pmtud=1``, and is ``tx_size`` if set. 0 before
+ *	the connection.
+ *
  * quic.drop.in / quic.drop.out
  *	Packets that the ``-count`` of ``quic_drop`` still drops, 0 when no
  *	count is active.
@@ -2143,6 +2179,15 @@ quic_var_locked(struct quic_conn *qc, const char *spec, char *buf,
 	}
 	if (!vstrcmp(spec, "first_flight_initials")) {
 		(void)snprintf(buf, len, "%lu", qc->first_flight_initials);
+		return (buf);
+	}
+	if (!vstrcmp(spec, "rx_max_size")) {
+		(void)snprintf(buf, len, "%zu", qc->rx_max_size);
+		return (buf);
+	}
+	if (!vstrcmp(spec, "path_max_tx")) {
+		(void)snprintf(buf, len, "%zu", qc->conn == NULL ? 0 :
+		    ngtcp2_conn_get_path_max_tx_udp_payload_size2(qc->conn));
 		return (buf);
 	}
 	if (!vstrcmp(spec, "close.err") || !vstrcmp(spec, "version") ||

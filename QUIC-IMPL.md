@@ -259,7 +259,7 @@ Two filters simulate loss. Both apply:
 | | `-quic_drop SPEC` (client line) | `quic_drop` (command) |
 |---|---|---|
 | Set | Once, when the client starts | At runtime, in the client specification or in `stream 0` |
-| Selects | Datagrams by number, per direction (`in:N`, `out:every:N`) | Packets by type, per direction |
+| Selects | Datagrams by number or size, per direction (`in:N`, `out:every:N`, `in:size:N`) | Packets by type, per direction |
 | Drops | Whole datagrams | Single packets, cut out of their datagram |
 
 The static filter runs first. A datagram that it drops never reaches the runtime filter.
@@ -327,6 +327,9 @@ Counters and variables:
   (`pkts_in == 0`): the Initial packets of the ClientHello, if the server answers before
   the first PTO. A test that depends on it sets `groups` in `tls_config`: OpenSSL 3.5 with
   `*X25519MLKEM768:*X25519` gives 2, `X25519` gives 1.
+- `quic.rx_max_size` is the largest datagram that no filter dropped. With
+  `-quic_drop in:size:N`, a test sees the largest datagram that passes a path with a smaller
+  MTU, for example the PMTUD probe of the server that succeeded.
 
 ### TLS integration
 
@@ -408,6 +411,8 @@ important paths:
 10. Packet loss with `-quic_drop` and `quic_drop`, and several connections at the same time.
 11. The stateless reset: `quic_drop -in -pkt all` until the server forgot the session, then
     `quic_drop -in -pkt !all` and a new request. `quic.close.type` is `stateless_reset`.
+12. Path MTU Discovery of the server: `quic.rx_max_size`, with `-quic_drop in:size:N` for a
+    path with a smaller MTU. Of the client: `-quic_param pmtud=1` and `quic.path_max_tx`.
 
 ### Debugging a failed test
 

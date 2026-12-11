@@ -84,6 +84,35 @@ client c7 -quic -connect ${bad_backend} -quic_param handshake_timeout=5 {
 	} -run
 } -run
 
+# out:size:N drops each datagram of more than N bytes. The client pads its
+# Initials to 1200 bytes, so all are lost.
+client c8 -quic -connect ${bad_backend} -quic_drop out:size:1199 \
+    -quic_param handshake_timeout=0.5 {
+	expect quic.rx_max_size == 0
+	expect quic.path_max_tx == 0
+	tls_handshake
+	expect quic.pkts_out > 1
+	expect quic.drops_out == quic.pkts_out
+	expect quic.path_max_tx == 1200
+} -run
+
+# tx_size pads each datagram to 1300 bytes: out:size:1300 drops none,
+# out:size:1299 drops all.
+client c9 -quic -connect ${bad_backend} -quic_drop out:size:1300 \
+    -quic_param tx_size=1300 -quic_param handshake_timeout=0.5 {
+	tls_handshake
+	expect quic.pkts_out > 1
+	expect quic.drops_out == 0
+	expect quic.path_max_tx == 1300
+} -run
+
+client c10 -quic -connect ${bad_backend} -quic_drop out:size:1299 \
+    -quic_param tx_size=1300 -quic_param handshake_timeout=0.5 {
+	tls_handshake
+	expect quic.pkts_out > 1
+	expect quic.drops_out == quic.pkts_out
+} -run
+
 # The fatal errors of quic_drop, each in a test of its own. fail.sh runs
 # the client specification on stdin, with the client arguments in $2.
 shell {
@@ -97,6 +126,14 @@ shell {
 	} >_.vtc
 	exec vtest -v _.vtc
 	EOF
+}
+
+shell -exit 2 -expect {-quic_drop: bad spec in:size:0} {
+	echo 'tls_handshake' | sh fail.sh ${bad_backend} '-quic_drop in:size:0'
+}
+
+shell -exit 2 -expect {-quic_param: tx_size must be from 1200 to 65527, got 1199} {
+	echo 'tls_handshake' | sh fail.sh ${bad_backend} '-quic_param tx_size=1199'
 }
 
 shell -exit 2 -expect {quic_drop: unknown packet type "bogus"} {
